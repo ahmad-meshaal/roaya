@@ -1,0 +1,59 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default deny
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Global helpers
+    function isSignedIn() { return request.auth != null; }
+    function isOwner(userId) { return isSignedIn() && request.auth.uid == userId; }
+    function isVerified() { return isSignedIn() && request.auth.token.email_verified == true; }
+    function incoming() { return request.resource.data; }
+    function existing() { return resource.data; }
+    function isValidId(id) { return id is string && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$'); }
+
+    // Users
+    match /users/{userId} {
+      allow read: if isSignedIn();
+      allow create: if isOwner(userId) && 
+                      incoming().uid == userId &&
+                      incoming().displayName is string &&
+                      incoming().displayName.size() <= 100;
+      allow update: if isOwner(userId) && 
+                      incoming().diff(existing()).affectedKeys().hasOnly(['displayName', 'photoURL', 'bio', 'followingCount', 'followersCount']);
+    }
+
+    // Novels
+    match /novels/{novelId} {
+      function isValidNovel(data) {
+        return data.title is string && data.title.size() <= 200 &&
+               data.authorId == request.auth.uid &&
+               data.status in ['draft', 'published'];
+      }
+
+      // Allow anyone to read published novels, only owner can read drafts
+      allow read: if (existing().status == 'published') || isOwner(existing().authorId);
+      allow create: if isVerified() && isValidNovel(incoming());
+      allow update: if isOwner(existing().authorId) && isValidNovel(incoming()) && 
+                      incoming().diff(existing()).affectedKeys().hasOnly(['title', 'summary', 'category', 'coverURL', 'pdfURL', 'status', 'updatedAt', 'views', 'likes']);
+      allow delete: if isOwner(existing().authorId);
+
+      // Chapters
+      match /chapters/{chapterId} {
+        function getNovel() { return get(/databases/$(database)/documents/novels/$(novelId)).data; }
+        
+        allow read: if (isSignedIn() && getNovel().status == 'published') || isOwner(getNovel().authorId);
+        allow create, update, delete: if isOwner(getNovel().authorId);
+      }
+    }
+
+    // Follows
+    match /follows/{followId} {
+      allow read: if isSignedIn();
+      allow create: if isVerified() && isOwner(incoming().followerId);
+      allow delete: if isOwner(existing().followerId);
+    }
+  }
+}
